@@ -1,0 +1,7 @@
+# Windows 10/11 default stack, 11 hops: TTL 117, win 64240, M,N,W,N,N,S ws8, no timestamps
+# Synthesised with correct IP/TCP checksums from documented stack defaults
+# (no live capture available at build time; replace with tcpdump captures when possible).
+45 00 00 34 7f 01 40 00 75 06 9a 61 c0 00 02 2c
+c6 33 64 01 c3 cb 01 bb 1a 2b 3c 4d 00 00 00 00
+80 02 fa f0 6b bf 00 00 02 04 05 b4 01 03 03 08
+01 01 04 02

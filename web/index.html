@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>contradiction probe</title>
+<style>
+:root{--bg:#0c0d0e;--fg:#c9d1d9;--dim:#6e7681;--ln:#262a2f;--ok:#3fb950;--bad:#f85149;--na:#8b949e}
+*{box-sizing:border-box}
+body{margin:0;padding:16px;background:var(--bg);color:var(--fg);font:13px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+h1{font-size:12px;font-weight:normal;color:var(--dim);margin:0 0 12px;letter-spacing:.08em;text-transform:uppercase}
+h2{font-size:11px;font-weight:normal;color:var(--dim);margin:0 0 8px;text-transform:uppercase;letter-spacing:.1em}
+.verdict{font-size:clamp(28px,8vw,56px);font-weight:700;padding:12px 16px;border:2px solid;letter-spacing:.04em}
+.pass{color:var(--ok)}.contradiction{color:var(--bad)}.inconclusive{color:var(--na)}
+#summary{margin:8px 0 20px;color:var(--fg);white-space:pre-wrap}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px}
+section{border:1px solid var(--ln);padding:12px;min-width:0}
+dl{margin:0;display:grid;grid-template-columns:auto 1fr;gap:2px 12px}
+dt{color:var(--dim)}dd{margin:0;word-break:break-word}
+.note{color:var(--na);margin:0}
+.tbl{overflow-x:auto;margin-top:16px;border:1px solid var(--ln)}
+table{border-collapse:collapse;width:100%;min-width:640px}
+th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--ln);vertical-align:top}
+th{color:var(--dim);font-weight:normal}
+tr td{color:var(--fg)}tr .st{font-weight:700}
+tr.pass .st{color:var(--ok)}tr.contradiction .st{color:var(--bad)}tr.inconclusive .st{color:var(--na)}
+details{margin-top:16px}summary{cursor:pointer;color:var(--dim)}
+pre{overflow:auto;background:#111315;padding:12px;border:1px solid var(--ln);font-size:12px}
+button{font:inherit;background:none;color:var(--fg);border:1px solid var(--dim);padding:6px 14px;cursor:pointer;margin-top:16px}
+button:disabled{opacity:.4;cursor:wait}
+a{color:var(--fg)}
+</style>
+</head>
+<body>
+<h1>cross-layer contradiction probe // tcp syn vs browser claims</h1>
+<div id="verdict" class="verdict inconclusive">PROBING…</div>
+<div id="summary"></div>
+<noscript><p>No JavaScript, no browser layer. Your raw TCP SYN fingerprint is at <a href="/api/wire">/api/wire</a> (try <code>curl /api/wire</code>).</p></noscript>
+<div class="grid">
+<section><h2>wire layer · tcp syn</h2><div id="wire"></div></section>
+<section><h2>browser layer · js</h2><div id="browser"></div></section>
+<section><h2>http layer · headers</h2><div id="http"></div></section>
+</div>
+<div class="tbl"><table>
+<thead><tr><th>check</th><th>wire</th><th>browser</th><th>status</th><th>detail</th></tr></thead>
+<tbody id="checks"></tbody>
+</table></div>
+<button id="rerun" type="button">re-run</button>
+<details><summary>raw json</summary><pre id="raw"></pre></details>
+<script src="/probe.js" defer></script>
+</body>
+</html>

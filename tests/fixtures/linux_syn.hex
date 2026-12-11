@@ -1,0 +1,7 @@
+# Linux 6.x (Firefox/Linux) over Ethernet, 12 hops: TTL 52, win 64240, M,S,T,N,W ws7
+# Synthesised with correct IP/TCP checksums from documented stack defaults
+# (no live capture available at build time; replace with tcpdump captures when possible).
+45 00 00 3c be ef 40 00 34 06 21 90 cb 00 71 07
+c6 33 64 01 c8 22 01 bb 1a 2b 3c 4d 00 00 00 00
+a0 02 fa f0 f2 0b 00 00 02 04 05 b4 04 02 08 0a
+07 5b cd 15 00 00 00 00 01 03 03 07

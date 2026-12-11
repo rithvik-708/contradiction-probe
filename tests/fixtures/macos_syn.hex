@@ -1,0 +1,7 @@
+# macOS 14 stack: TTL 56, win 65535, M,N,W,N,N,T,S,E ws6
+# Synthesised with correct IP/TCP checksums from documented stack defaults
+# (no live capture available at build time; replace with tcpdump captures when possible).
+45 00 00 40 00 00 40 00 38 06 56 29 c0 00 02 5a
+c6 33 64 01 ee 48 01 bb 1a 2b 3c 4d 00 00 00 00
+b0 02 ff ff 2f 80 00 00 02 04 05 b4 01 03 03 06
+01 01 08 0a 07 5b cd 15 00 00 00 00 04 02 00 00

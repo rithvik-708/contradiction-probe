@@ -1,0 +1,7 @@
+# HAND-CRAFTED: IHL=6 (4 bytes IP Router Alert option) -> TCP header at offset 24
+# Synthesised with correct IP/TCP checksums from documented stack defaults
+# (no live capture available at build time; replace with tcpdump captures when possible).
+46 00 00 40 22 22 40 00 3c 06 21 53 cb 00 71 09
+c6 33 64 01 94 04 00 00 cb 20 00 50 1a 2b 3c 4d
+00 00 00 00 a0 02 72 10 79 57 00 00 02 04 05 b4
+04 02 08 0a 07 5b cd 15 00 00 00 00 01 03 03 07

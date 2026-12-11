@@ -1,0 +1,7 @@
+# Linux behind WireGuard (MTU 1420): TTL 50, MSS 1380
+# Synthesised with correct IP/TCP checksums from documented stack defaults
+# (no live capture available at build time; replace with tcpdump captures when possible).
+45 00 00 3c 11 11 40 00 32 06 4a ae c0 00 02 c8
+c6 33 64 01 ab e0 01 bb 1a 2b 3c 4d 00 00 00 00
+a0 02 fd 5c 85 71 00 00 02 04 05 64 04 02 08 0a
+07 5b cd 15 00 00 00 00 01 03 03 07
