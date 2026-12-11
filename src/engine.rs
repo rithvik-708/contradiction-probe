@@ -324,7 +324,7 @@ pub fn check_os_tcp_options(wire: Option<&TcpFingerprint>, os: ClaimedOs, src: O
             wv,
             bv,
             format!(
-                "UA claims {}, which sends a {} SYN, but this SYN has the {} layout → OS spoofing, or traffic was re-originated by a proxy.",
+                "UA claims {}, which uses the {}, but this SYN has the option layout of the {} → OS spoofing, or traffic was re-originated by a proxy.",
                 os.name(),
                 expected.describe(),
                 fam.describe()
