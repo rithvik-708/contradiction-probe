@@ -14,6 +14,9 @@ pub enum ClaimedOs {
     #[serde(rename = "ChromeOS")]
     ChromeOs,
     Linux,
+    /// BlackBerry OS 7 (RIM's own stack), PlayBook / BB10 (QNX). Not Linux; Android-based
+    /// BlackBerry phones (KEYone, Priv, ...) report "Android" and classify as Android.
+    BlackBerry,
     Unknown,
 }
 
@@ -45,6 +48,7 @@ impl ClaimedOs {
             ClaimedOs::MacOs => "macOS",
             ClaimedOs::ChromeOs => "ChromeOS",
             ClaimedOs::Linux => "Linux",
+            ClaimedOs::BlackBerry => "BlackBerry (QNX/BB OS)",
             ClaimedOs::Unknown => "Unknown",
         }
     }
@@ -58,12 +62,28 @@ impl ClaimedOs {
             | ClaimedOs::MacOs
             | ClaimedOs::Ios
             | ClaimedOs::ChromeOs => Some(64),
-            ClaimedOs::Unknown => None,
+            // No reliable published default for QNX / BB OS 7 browsers: don't guess.
+            ClaimedOs::BlackBerry | ClaimedOs::Unknown => None,
         }
     }
 
     pub fn is_mobile(self) -> bool {
-        matches!(self, ClaimedOs::Android | ClaimedOs::Ios)
+        matches!(
+            self,
+            ClaimedOs::Android | ClaimedOs::Ios | ClaimedOs::BlackBerry
+        )
+    }
+
+    /// Coarse OS family for cross-signal comparisons: Linux, Android and ChromeOS share
+    /// a kernel and `navigator.platform` style ("Linux ..."), macOS and iOS share Apple.
+    pub fn family(self) -> Option<&'static str> {
+        match self {
+            ClaimedOs::Windows => Some("Windows"),
+            ClaimedOs::MacOs | ClaimedOs::Ios => Some("Apple"),
+            ClaimedOs::Linux | ClaimedOs::Android | ClaimedOs::ChromeOs => Some("Linux"),
+            ClaimedOs::BlackBerry => Some("BlackBerry"),
+            ClaimedOs::Unknown => None,
+        }
     }
 }
 
@@ -74,6 +94,12 @@ pub fn classify_ua(ua: &str) -> ClaimedOs {
     } else if ua.contains("Android") {
         // must precede Linux: Android UAs contain "Linux"
         ClaimedOs::Android
+    } else if ua.contains("BlackBerry")
+        || ua.contains("BB10")
+        || ua.contains("PlayBook")
+        || ua.contains("RIM Tablet")
+    {
+        ClaimedOs::BlackBerry
     } else if ua.contains("iPhone") || ua.contains("iPad") || ua.contains("iPod") {
         ClaimedOs::Ios
     } else if ua.contains("Mac OS X") || ua.contains("Macintosh") {
@@ -100,6 +126,8 @@ pub fn classify_platform(p: &str) -> ClaimedOs {
         ClaimedOs::MacOs
     } else if l.contains("cros") {
         ClaimedOs::ChromeOs
+    } else if l.contains("blackberry") || l.contains("bb10") || l.contains("qnx") {
+        ClaimedOs::BlackBerry
     } else if l.contains("linux") || l.contains("x11") {
         ClaimedOs::Linux
     } else {

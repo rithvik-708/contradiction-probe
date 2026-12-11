@@ -1,7 +1,10 @@
 //! Contradiction engine: cross-checks the wire layer against the browser's claims. Pure.
 
 use crate::types::{BrowserReport, Check, CheckStatus, HttpMeta, TcpFingerprint, Verdict};
-use crate::ua::{claimed_os, is_desktop_browser, ClaimedOs, OsSource};
+use crate::ua::{
+    claimed_os, classify_platform, classify_ua, classify_uadata_platform, is_desktop_browser,
+    ClaimedOs, OsSource,
+};
 
 // ---- thresholds -------------------------------------------------------------------------
 pub const MSS_STANDARD: u16 = 1460;
@@ -123,7 +126,7 @@ pub fn check_os_ttl(wire: Option<&TcpFingerprint>, os: ClaimedOs, src: OsSource)
             CheckStatus::Inconclusive,
             wv,
             bv,
-            "The browser makes no recognisable OS claim, so there is nothing to compare the TTL with.",
+            "The browser makes no OS claim with a known default TTL, so there is nothing to compare it with.",
         );
     };
     let got = w.inferred_initial_ttl;
@@ -274,7 +277,7 @@ pub fn expected_stack(os: ClaimedOs) -> Option<StackFamily> {
         ClaimedOs::Windows => Some(StackFamily::Windows),
         ClaimedOs::MacOs | ClaimedOs::Ios => Some(StackFamily::Apple),
         ClaimedOs::Linux | ClaimedOs::Android | ClaimedOs::ChromeOs => Some(StackFamily::Linux),
-        ClaimedOs::Unknown => None,
+        ClaimedOs::BlackBerry | ClaimedOs::Unknown => None,
     }
 }
 
@@ -303,7 +306,7 @@ pub fn check_os_tcp_options(wire: Option<&TcpFingerprint>, os: ClaimedOs, src: O
             CheckStatus::Inconclusive,
             wv,
             bv,
-            "The browser makes no recognisable OS claim, so there is nothing to compare the option layout with.",
+            "The browser makes no OS claim with a known SYN option layout, so there is nothing to compare it with.",
         );
     };
     if fam == StackFamily::Unknown {
@@ -348,11 +351,12 @@ pub fn check_mobile_touch(r: &BrowserReport, os: ClaimedOs, src: OsSource) -> Ch
     const ID: &str = "mobile_touch";
     const NAME: &str = "Mobile claim vs touch support";
     let ua_ch_mobile = r.ua_data.as_ref().and_then(|u| u.mobile) == Some(true);
-    let mobile_claim = os.is_mobile() || ua_ch_mobile;
+    // BlackBerry OS 7 shipped on keyboard-only devices too, so only Android/iOS require touch.
+    let mobile_claim = matches!(os, ClaimedOs::Android | ClaimedOs::Ios) || ua_ch_mobile;
     let tp = r.max_touch_points;
     let bv = format!(
         "{}, maxTouchPoints {}",
-        if ua_ch_mobile && !os.is_mobile() {
+        if ua_ch_mobile && !matches!(os, ClaimedOs::Android | ClaimedOs::Ios) {
             "mobile (from UA-CH)".to_string()
         } else {
             os_str(os, src)
@@ -395,6 +399,98 @@ pub fn check_mobile_touch(r: &BrowserReport, os: ClaimedOs, src: OsSource) -> Ch
             "Mobile claim with touch support, consistent.",
         ),
     }
+}
+
+/// CPU architectures `navigator.platform` reports on desktop x86 machines. Android phones
+/// and tablets are ARM ("Linux armv8l", "Linux aarch64", Chrome's "Linux armv81").
+pub const X86_PLATFORM_MARKERS: &[&str] = &["x86_64", "i686", "i386", "x86"];
+
+/// UA switchers (extensions, DevTools custom UA) rewrite the User-Agent and often UA-CH,
+/// but leave `navigator.platform` reporting the real machine. Compare all three claims.
+pub fn check_ua_vs_platform(r: &BrowserReport) -> Check {
+    const ID: &str = "ua_vs_platform";
+    const NAME: &str = "UA vs navigator.platform vs UA-CH";
+    let ua = r.user_agent.as_deref().unwrap_or("");
+    let plat = r.platform.as_deref().unwrap_or("");
+    let ch = r
+        .ua_data
+        .as_ref()
+        .and_then(|u| u.platform.as_deref())
+        .unwrap_or("");
+    let signals = [
+        ("User-Agent", classify_ua(ua)),
+        ("navigator.platform", classify_platform(plat)),
+        ("UA-CH platform", classify_uadata_platform(ch)),
+    ];
+    let shown = |v: &str| {
+        if v.is_empty() {
+            "—".to_string()
+        } else {
+            v.to_string()
+        }
+    };
+    let bv = format!(
+        "UA: {} · platform: {} · UA-CH: {}",
+        signals[0].1.name(),
+        shown(plat),
+        shown(ch)
+    );
+    let known: Vec<_> = signals
+        .iter()
+        .filter_map(|(src, os)| os.family().map(|f| (*src, *os, f)))
+        .collect();
+    for (i, a) in known.iter().enumerate() {
+        for b in &known[i + 1..] {
+            if a.2 != b.2 {
+                return check(
+                    ID,
+                    NAME,
+                    CheckStatus::Contradiction,
+                    "—",
+                    bv,
+                    format!(
+                        "{} says {} but {} says {} → the UA was rewritten by a switcher/extension that didn't patch every API.",
+                        a.0,
+                        a.1.name(),
+                        b.0,
+                        b.1.name()
+                    ),
+                );
+            }
+        }
+    }
+    let android_claim = known.iter().any(|k| k.1 == ClaimedOs::Android);
+    let pl = plat.to_ascii_lowercase();
+    if android_claim && X86_PLATFORM_MARKERS.iter().any(|m| pl.contains(m)) {
+        return check(
+            ID,
+            NAME,
+            CheckStatus::Contradiction,
+            "—",
+            bv,
+            format!(
+                "Browser claims Android but navigator.platform is '{plat}': Android phones are ARM (Linux armv8l/aarch64). x86 means a desktop Linux browser with a spoofed UA, or an Android emulator."
+            ),
+        );
+    }
+    if known.len() < 2 {
+        return check(
+            ID,
+            NAME,
+            CheckStatus::Inconclusive,
+            "—",
+            bv,
+            "Fewer than two of UA / navigator.platform / UA-CH name an OS, nothing to cross-check.",
+        );
+    }
+    check(
+        ID,
+        NAME,
+        CheckStatus::Pass,
+        "—",
+        bv,
+        "User-Agent, navigator.platform and UA-CH agree on the OS family.",
+    )
 }
 
 /// All renderer strings the browser reported, joined for display / matching.
@@ -659,6 +755,7 @@ pub fn evaluate(wire: Option<&TcpFingerprint>, r: &BrowserReport, http: &HttpMet
         check_webdriver(r),
         check_gpu_os(r, os, src),
         check_mobile_touch(r, os, src),
+        check_ua_vs_platform(r),
     ];
     let verdict = verdict_for(wire.is_some(), &checks);
     Evaluation { verdict, checks }

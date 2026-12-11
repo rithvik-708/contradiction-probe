@@ -39,3 +39,24 @@ original guide, hence recorded here):
 19. **The `wire()` test helper now emits the option layout matching its TTL family.** An
     honest-user test asserts zero non-pass checks for 8 realistic OS/GPU combinations, to
     guard against false positives from these heuristics.
+
+## v0.3: UA vs platform, BlackBerry
+
+Found by manual testing in Brave with a UA switcher (see `BUGLOG.md` #5).
+
+20. **`ua_vs_platform`** compares the OS *family* named by the User-Agent,
+    `navigator.platform` and UA-CH. Families, not exact OSes: Linux/Android/ChromeOS all
+    report `Linux …` as platform, and macOS/iPadOS both report `MacIntel`. It needs no GPU
+    data, so it still works when Brave or Firefox mask the renderer.
+21. **An Android claim with an x86 `navigator.platform` is a contradiction.** Android
+    phones and tablets are ARM. The known false positive is Android emulators, which are
+    x86. That's accepted, because an emulator is automation too. Android's "Desktop site"
+    mode (X11 UA, ARM platform) is not flagged.
+22. **`ClaimedOs::BlackBerry`** is recognised from `BlackBerry`, `BB10`, `PlayBook` or
+    `RIM Tablet`, after the `Android` test so Android-based BlackBerrys stay Android. It has
+    no expected TTL or option layout: no reliable reference exists, and guessing would
+    create false contradictions. It counts as mobile for desktop detection, but is exempt
+    from `mobile_touch` because BB OS 7 had keyboard-only devices.
+23. **A Linux machine perfectly impersonating Android is accepted as undetectable on the
+    wire.** It's the same kernel, so the same SYN. This is documented as a limitation
+    rather than papered over with weaker heuristics.

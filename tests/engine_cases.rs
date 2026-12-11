@@ -613,55 +613,64 @@ fn honest_users_pass_everything() {
     let honest = [
         (
             "windows",
+            "Win32",
             wire(117, Some(1460)),
             report(CHROME_WIN, Some(GPU_NVIDIA_D3D)),
             0,
         ),
         (
             "mac",
+            "MacIntel",
             wire_opts(56, Some(1460), APPLE_OPTS),
             report(SAFARI_MAC, Some(GPU_APPLE)),
             0,
         ),
         (
             "intel mac",
+            "MacIntel",
             wire_opts(56, Some(1460), APPLE_OPTS),
             report(SAFARI_MAC, Some(GPU_INTEL_MAC)),
             0,
         ),
         (
             "iphone",
+            "iPhone",
             wire_opts(50, Some(1440), APPLE_OPTS),
             report(IPHONE, Some(GPU_APPLE)),
             5,
         ),
         (
             "android",
+            "Linux armv81",
             wire(50, Some(1420)),
             report(CHROME_ANDROID, Some(GPU_ADRENO_VULKAN)),
             5,
         ),
         (
             "linux mesa",
+            "Linux x86_64",
             wire(52, Some(1460)),
             report(FF_LINUX, Some(GPU_ANGLE_MESA)),
             0,
         ),
         (
             "linux nvidia",
+            "Linux x86_64",
             wire(52, Some(1460)),
             report(FF_LINUX, Some(GPU_NVIDIA_LINUX)),
             0,
         ),
         (
             "chromeos",
+            "Linux x86_64",
             wire(52, Some(1460)),
             report(CROS, Some(GPU_ANGLE_MESA)),
             1,
         ),
     ];
-    for (name, w, mut r, tp) in honest {
+    for (name, platform, w, mut r, tp) in honest {
         r.max_touch_points = Some(tp);
+        r.platform = Some(platform.into());
         let ua = r.user_agent.clone().unwrap_or_default();
         let ev = evaluate(Some(&w), &r, &http(&ua));
         let bad: Vec<_> = ev
@@ -673,6 +682,77 @@ fn honest_users_pass_everything() {
         assert!(bad.is_empty(), "{name}: {bad:#?}");
         assert_eq!(ev.verdict, Verdict::Pass, "{name}");
     }
+}
+
+/// Regression: real sessions recorded from Brave on a Linux laptop using a UA switcher
+/// (Brave masks the WebGL renderer as "Brave", and navigator.platform stays "Linux x86_64").
+/// Before v0.3 the BlackBerry / PlayBook / BB10 and Android sessions all came back PASS.
+#[test]
+fn brave_linux_ua_switcher_sessions_are_caught() {
+    let spoofed = [
+        ("BlackBerry 9900", "Mozilla/5.0 (BlackBerry; U; BlackBerry 9900; en-US) AppleWebKit/534.11+ (KHTML, like Gecko) Version/7.1.0.346 Mobile Safari/534.11+", 0),
+        ("PlayBook", "Mozilla/5.0 (PlayBook; U; RIM Tablet OS 2.1.0; en-US) AppleWebKit/536.2+ (KHTML, like Gecko) Version/7.2.1.0 Safari/536.2+", 0),
+        ("BB10", "Mozilla/5.0 (BB10; Touch) AppleWebKit/537.1+ (KHTML, like Gecko) Version/10.0.0.1337 Mobile Safari/537.1+", 0),
+        ("Android (Nexus 5)", "Mozilla/5.0 (Linux; Android 6.0; Nexus 5 Build/MRA58N) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36", 5),
+        ("BlackBerry KEYone (Android)", "Mozilla/5.0 (Linux; Android 7.1.1; BBF100-1 Build/NMF26F) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36", 5),
+        ("iPhone", "Mozilla/5.0 (iPhone; CPU iPhone OS 8_3 like Mac OS X) AppleWebKit/600.1.4 (KHTML, like Gecko) Version/8.0 Mobile/12F70 Safari/600.1.4", 0),
+        ("Mac Chrome", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_14_6) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36", 0),
+    ];
+    let w = wire(64, Some(65495)); // real loopback SYN from the Linux laptop
+    for (name, ua, tp) in spoofed {
+        let mut r = report(ua, Some("Brave"));
+        r.platform = Some("Linux x86_64".into());
+        r.max_touch_points = Some(tp);
+        r.ua_data = Some(UaData {
+            platform: None,
+            mobile: Some(false),
+            brands: vec![],
+        });
+        let ev = evaluate(Some(&w), &r, &http(ua));
+        assert_eq!(
+            ev.verdict,
+            Verdict::Contradiction,
+            "{name}: {:#?}",
+            ev.checks
+        );
+        let k = ev
+            .checks
+            .iter()
+            .find(|k| k.id == "ua_vs_platform")
+            .expect("check");
+        assert_eq!(k.status, C, "{name}: {}", k.detail);
+    }
+}
+
+#[test]
+fn blackberry_is_not_judged_as_linux() {
+    let ua = "Mozilla/5.0 (BB10; Touch) AppleWebKit/537.1+ (KHTML, like Gecko) Version/10.0.0.1337 Mobile Safari/537.1+";
+    let mut r = report(ua, None);
+    r.platform = Some("Linux x86_64".into());
+    let ev = evaluate(Some(&wire(64, Some(65495))), &r, &http(ua));
+    let st = |id: &str| ev.checks.iter().find(|k| k.id == id).map(|k| k.status);
+    assert_eq!(
+        st("os_ttl"),
+        Some(I),
+        "BlackBerry has no known TTL: don't guess"
+    );
+    assert_eq!(st("os_tcp_options"), Some(I));
+    assert_eq!(st("ua_vs_platform"), Some(C));
+}
+
+#[test]
+fn android_desktop_site_mode_is_not_flagged() {
+    // Chrome on Android with "Desktop site": UA says X11 Linux, platform stays ARM.
+    let ua = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+    let mut r = report(ua, Some(GPU_ADRENO_VULKAN));
+    r.platform = Some("Linux armv81".into());
+    let ev = evaluate(Some(&wire(50, Some(1420))), &r, &http(ua));
+    let k = ev
+        .checks
+        .iter()
+        .find(|k| k.id == "ua_vs_platform")
+        .expect("check");
+    assert_eq!(k.status, P, "{}", k.detail);
 }
 
 /// The exact scenario reported: a Linux machine spoofing macOS / iPhone / Android now

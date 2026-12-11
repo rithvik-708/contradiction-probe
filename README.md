@@ -16,13 +16,13 @@ names the exact mismatch.
 |---|---|
 | Wire layer (AF_PACKET sniffer, IPv4/TCP parser, store) | ✅ built, unit + fuzz tested, verified live on loopback |
 | Browser layer (TypeScript probe, embedded page) | ✅ built, type-checked, served from the binary |
-| Contradiction engine (9 checks) | ✅ built, 60 table cases + honest-user / spoofing / route tests |
+| Contradiction engine (10 checks) | ✅ built, 60 table cases + honest-user / real-session regression / route tests, verified live |
 | HTTPS (in-binary ACME), systemd unit, deploy script | ✅ written, ⏳ not yet deployed to a VPS |
 | Real-device matrix (rows 5–9) | ⏳ pending deployment |
 
 ## What was built
 
-Work followed the milestones in [`Project_guide.md`](Project_guide.md). Design choices
+A submission summary is in [`BRIEF.md`](BRIEF.md). Work followed the milestones in [`Project_guide.md`](Project_guide.md). Design choices
 are in [`DECISIONS.md`](DECISIONS.md), and real bugs in [`BUGLOG.md`](BUGLOG.md).
 
 **Day 1: wire layer**
@@ -64,13 +64,13 @@ are in [`DECISIONS.md`](DECISIONS.md), and real bugs in [`BUGLOG.md`](BUGLOG.md)
 
 ## Results
 
-### Automated (`cargo test`): 45 passed, 0 failed
+### Automated (`cargo test`): 48 passed, 0 failed
 
 | Suite | Tests | Covers |
 |---|---|---|
 | `src/` unit tests | 24 | parser (IP options, padding/truncation, malformed options, wrong ports/protocols/fragments), 3 proptest fuzzers, UA classification, store eviction + retry race, SQLite insert, IPv4-mapped normalisation, route-table parsing |
 | `tests/parse_fixtures.rs` | 8 | Linux, Windows, macOS, loopback, WireGuard and **IHL=6 (IP options)** SYN fixtures; every truncated prefix returns `None`; each fixture's option layout classifies to the right stack family |
-| `tests/engine_cases.rs` | 13 | 60 table cases (pass + contradiction per check, both TTL directions, TTL 255, MSS absent/1380/1420/1452/65495, SwiftShader/llvmpipe, no-GPU desktop, D3D-on-Mac, Apple-on-Windows, Linux/Apple/Windows option layouts in every spoofing direction, Mesa/Vulkan/NVIDIA-GLX/desktop-GPU vs claimed OS, mobile claims with and without touch), **no false positives for honest Windows / Apple-silicon Mac / Intel Mac / iPhone / Android / Linux (Mesa + NVIDIA) / ChromeOS users**, Linux spoofing macOS/iPhone/Android caught despite a matching TTL, verdict logic, UA-CH precedence, and in-process HTTP tests: Windows-UA-over-Linux-SYN, IPv6 → INCONCLUSIVE, **1 MB → 413**, truncation, static assets |
+| `tests/engine_cases.rs` | 16 | 60 table cases (pass + contradiction per check, both TTL directions, TTL 255, MSS absent/1380/1420/1452/65495, SwiftShader/llvmpipe, no-GPU desktop, D3D-on-Mac, Apple-on-Windows, Linux/Apple/Windows option layouts in every spoofing direction, Mesa/Vulkan/NVIDIA-GLX/desktop-GPU vs claimed OS, mobile claims with and without touch), **no false positives for honest Windows / Apple-silicon Mac / Intel Mac / iPhone / Android / Linux (Mesa + NVIDIA) / ChromeOS users**, Linux spoofing macOS/iPhone/Android caught despite a matching TTL, **replayed real Brave + UA-switcher sessions (BlackBerry 9900, PlayBook, BB10, Android, BlackBerry KEYone, iPhone, Mac) all caught**, Android "Desktop site" mode not flagged, verdict logic, UA-CH precedence, and in-process HTTP tests: Windows-UA-over-Linux-SYN, IPv6 → INCONCLUSIVE, **1 MB → 413**, truncation, static assets |
 
 `cargo fmt --check`, `cargo clippy --all-targets -D warnings` and `tsc --noEmit` are all clean.
 
@@ -89,8 +89,23 @@ The binary ran with `cap_net_raw` on `lo:8080` and was driven with `curl`:
 | — | SIGTERM | graceful shutdown, exit 0 |
 | — | no capability | exits 1 with the `needs CAP_NET_RAW: …setcap…` hint |
 
-This run predates the three checks added in v0.2 (`os_tcp_options`, extended `gpu_os`,
-`mobile_touch`). Those are pure engine logic and are covered by the automated tests above.
+### Live run: spoofing from a Linux laptop (v0.2+)
+
+The same loopback SYN (`TTL 64`, options `M,S,T,N,W`) was presented with different OS
+claims. `os_ttl` passes in every row, which is exactly the gap the newer checks close:
+
+| Claimed OS | Verdict | Caught by |
+|---|---|---|
+| macOS | **CONTRADICTION** | `os_tcp_options` (Linux layout, not Apple XNU), `gpu_os` (Mesa) |
+| iPhone | **CONTRADICTION** | `os_tcp_options`, `gpu_os`, `mobile_touch` |
+| Android | **CONTRADICTION** | `gpu_os` (Mesa); TCP layout legitimately matches (Android *is* Linux) |
+| Linux (honest) | **PASS** | all checks pass |
+
+Manual testing in **Brave** with a UA switcher then exposed two more gaps. Brave masks the
+WebGL renderer as `"Brave"`, so the GPU checks go blind. And BlackBerry UAs were
+unrecognised, so the OS claim silently fell back to the real `navigator.platform`
+(`BUGLOG.md` #5). v0.3 adds `ua_vs_platform` and BlackBerry classification. All of those
+recorded sessions are now regression tests and come back **CONTRADICTION**.
 
 The debug log showed each SYN **exactly once**, which confirms that loopback's duplicate
 outgoing copy is filtered.
@@ -160,7 +175,8 @@ matched. Otherwise `PASS`.
 | `webdriver` | `navigator.webdriver` | `true` → contradiction | Stealth plugins hide it, so this only catches lazy automation. |
 | `gpu_os` | renderer API vs claimed OS | `Direct3D` on non-Windows. `Apple M`/`Metal` on non-Apple. **`Mesa`** (Linux/ChromeOS GL driver) on a claimed Windows/macOS/iOS/Android. **`Vulkan` or `/PCIe/SSE2`** (NVIDIA Linux GLX) on a claimed macOS/iOS. **Desktop GPU** (`GeForce`, `Quadro`, `Radeon`, `Intel(R)`, `Iris`, `UHD Graphics`) on a claimed Android. Any of these → contradiction. | Intel/AMD/NVIDIA *OpenGL Engine* strings on Intel Macs are legitimate and not flagged. Firefox sanitises renderers, which lowers detection but doesn't cause false positives. A rare x86 Android tablet with Intel graphics would be flagged. |
 | `os_tcp_options` | claimed OS vs SYN option layout | Exact p0f-style layouts. **Linux kernel** (Linux/Android/ChromeOS): `M,S,T,N,W`, `M,N,N,S,N,W`, `M,N,N,T,N,W`. **Windows**: `M,N,W,N,N,S`, `M,N,W,S,T`. **Apple XNU** (macOS/iOS): `M,N,W,N,N,T,S[,E…]`. Claimed family ≠ observed family → contradiction. Unrecognised layout → inconclusive. | It splits the "TTL 64" group that `os_ttl` can't, so it catches Linux claiming macOS/iPhone and Mac claiming Linux/Android. It can't separate Linux from Android (same kernel). A TCP-terminating proxy, or a middlebox that rewrites options, triggers it, just like `os_ttl`. Tuned stacks (`sysctl` timestamps/SACK off in unusual combos) fall to inconclusive. |
-| `mobile_touch` | mobile claim vs `navigator.maxTouchPoints` | Claims Android/iOS (or UA-CH `mobile: true`) with `maxTouchPoints == 0` → contradiction. Desktop claims always pass. | DevTools device emulation sets touch points, so this mainly catches extension UA switchers. Not reported → inconclusive. |
+| `mobile_touch` | mobile claim vs `navigator.maxTouchPoints` | Claims Android/iOS (or UA-CH `mobile: true`) with `maxTouchPoints == 0` → contradiction. Desktop claims always pass. | DevTools device emulation sets touch points, so this mainly catches extension UA switchers. BlackBerry is exempt (BB OS 7 had keyboard-only devices). Not reported → inconclusive. |
+| `ua_vs_platform` | User-Agent vs `navigator.platform` vs UA-CH platform | Any two that name OS families that differ (Windows / Apple / Linux-kernel / BlackBerry) → contradiction. An Android claim with an x86 `navigator.platform` (`Linux x86_64`) → contradiction, because Android phones are ARM (`Linux armv8l`/`aarch64`). | UA switchers and DevTools custom UAs usually leave `navigator.platform` untouched, so this needs no GPU info and works in Brave/Firefox. Android **emulators** (x86) are flagged. Android "Desktop site" mode (X11 UA + ARM platform) correctly passes. |
 
 ## Run locally
 
@@ -223,6 +239,22 @@ production version moves the wire layer into the kernel:
   tests. The kernel version can reuse the same parsing rules and the same test fixtures.
 
 ## Limitations
+
+- **A Linux machine posing as Android, with every JS API patched, can't be caught on the
+  network layer.** Android runs the Linux kernel, so its SYN (TTL 64, `M,S,T,N,W`) is
+  byte-for-byte the same family as desktop Linux. The probe catches the *usual* way of doing
+  it (UA switcher → `ua_vs_platform`; real GPU → `gpu_os`), but a careful spoofer who also
+  fakes `navigator.platform` to `Linux armv8l`, sets touch points and masks the GPU (e.g.
+  Brave) passes. The same goes for ChromeOS ↔ Linux. **BlackBerry** is different: BB OS 7,
+  PlayBook and BB10 are *not* Linux (BB10/PlayBook are QNX). They're caught by
+  `ua_vs_platform`, and the wire checks are inconclusive because there's no reliable TTL or
+  option-layout reference for those stacks. Android-based BlackBerry phones (KEYone, Priv)
+  are ordinary Android.
+- **Privacy browsers blind the GPU checks.** Brave reports the renderer as `"Brave"`, and
+  Firefox `resistFingerprinting` sanitises it. GPU checks then pass (no evidence), they don't
+  flag.
+- **Bot / crawler UAs** (e.g. `Googlebot`) name no OS, so the OS checks fall back to
+  `navigator.platform`. Verifying a crawler claim needs reverse-DNS, which is out of scope.
 
 - **IPv4 only.** IPv6 peers get `INCONCLUSIVE` with an explanation. Don't publish AAAA.
 - **Heuristics, not proof.** TTL and MSS are defaults that a determined client can change
