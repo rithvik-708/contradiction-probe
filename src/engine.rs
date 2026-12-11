@@ -27,6 +27,32 @@ pub const SOFTWARE_GPU_MARKERS: &[&str] = &[
 /// Case-sensitive markers tying a renderer string to an OS family.
 pub const D3D_MARKER: &str = "Direct3D";
 pub const APPLE_MARKERS: &[&str] = &["Apple M", "Metal"];
+/// Mesa is the Linux / ChromeOS userspace GL driver; Windows, Apple and Android browsers
+/// don't report it.
+pub const LINUX_GPU_MARKERS: &[&str] = &["Mesa"];
+/// Strings that never appear in a renderer on macOS / iOS: Apple has no native Vulkan,
+/// and `/PCIe/SSE2` is how NVIDIA's Linux GLX driver names its renderer.
+pub const NON_APPLE_GPU_MARKERS: &[&str] = &["Vulkan", "/PCIe/SSE2"];
+/// Desktop-class GPUs that an Android phone or tablet won't report (they ship Adreno,
+/// Mali, PowerVR, Xclipse, ...).
+pub const DESKTOP_GPU_MARKERS: &[&str] = &[
+    "GeForce",
+    "Quadro",
+    "Radeon",
+    "Intel(R)",
+    "Iris",
+    "UHD Graphics",
+    "/PCIe/SSE2",
+];
+
+/// SYN option layouts (p0f-style) per TCP stack family. Exact matches only: anything else
+/// is "unrecognised" and the check is inconclusive rather than guessing.
+/// Linux: MSS, then SACK+TS combined, then NOP+WS (or NOP-padded variants when TS/SACK off).
+pub const LINUX_OPTION_LAYOUTS: &[&str] = &["M,S,T,N,W", "M,N,N,S,N,W", "M,N,N,T,N,W"];
+/// Windows: timestamps off by default (`M,N,W,N,N,S`); `M,N,W,S,T` when enabled.
+pub const WINDOWS_OPTION_LAYOUTS: &[&str] = &["M,N,W,N,N,S", "M,N,W,S,T"];
+/// macOS / iOS (XNU): `M,N,W,N,N,T,S` followed by EOL padding.
+pub const APPLE_OPTION_PREFIX: &str = "M,N,W,N,N,T,S";
 // -----------------------------------------------------------------------------------------
 
 pub struct Evaluation {
@@ -203,6 +229,172 @@ pub fn check_mss(wire: Option<&TcpFingerprint>) -> Check {
             "MSS {mss} < {MSS_TUNNEL_THRESHOLD} implies encapsulation overhead (WireGuard/OpenVPN/IPsec/GRE)."
         ),
     )
+}
+
+/// Which kernel TCP stack produced a SYN, judged from its option layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StackFamily {
+    /// Linux kernel: desktop Linux, Android, ChromeOS.
+    Linux,
+    Windows,
+    /// XNU: macOS, iOS, iPadOS.
+    Apple,
+    Unknown,
+}
+
+impl StackFamily {
+    pub fn describe(self) -> &'static str {
+        match self {
+            StackFamily::Linux => "Linux kernel stack (Linux/Android/ChromeOS)",
+            StackFamily::Windows => "Windows stack",
+            StackFamily::Apple => "Apple XNU stack (macOS/iOS)",
+            StackFamily::Unknown => "unrecognised stack",
+        }
+    }
+}
+
+/// Classify a SYN's option order. Pure.
+pub fn stack_family(options_order: &str) -> StackFamily {
+    if LINUX_OPTION_LAYOUTS.contains(&options_order) {
+        StackFamily::Linux
+    } else if WINDOWS_OPTION_LAYOUTS.contains(&options_order) {
+        StackFamily::Windows
+    } else if options_order == APPLE_OPTION_PREFIX
+        || options_order.starts_with(&format!("{APPLE_OPTION_PREFIX},E"))
+    {
+        StackFamily::Apple
+    } else {
+        StackFamily::Unknown
+    }
+}
+
+/// The stack family a claimed OS must produce.
+pub fn expected_stack(os: ClaimedOs) -> Option<StackFamily> {
+    match os {
+        ClaimedOs::Windows => Some(StackFamily::Windows),
+        ClaimedOs::MacOs | ClaimedOs::Ios => Some(StackFamily::Apple),
+        ClaimedOs::Linux | ClaimedOs::Android | ClaimedOs::ChromeOs => Some(StackFamily::Linux),
+        ClaimedOs::Unknown => None,
+    }
+}
+
+/// Finer-grained than `os_ttl`: TTL only splits Windows (128) from everything else (64),
+/// but the SYN option layout also separates Linux-kernel stacks from Apple's XNU.
+pub fn check_os_tcp_options(wire: Option<&TcpFingerprint>, os: ClaimedOs, src: OsSource) -> Check {
+    const ID: &str = "os_tcp_options";
+    const NAME: &str = "OS vs TCP option layout";
+    let bv = os_str(os, src);
+    let Some(w) = wire else {
+        return check(
+            ID,
+            NAME,
+            CheckStatus::Inconclusive,
+            "no SYN captured",
+            bv,
+            "No wire fingerprint for this connection, so the option layout can't be compared.",
+        );
+    };
+    let fam = stack_family(&w.options_order);
+    let wv = format!("{} → {}", w.options_order, fam.describe());
+    let Some(expected) = expected_stack(os) else {
+        return check(
+            ID,
+            NAME,
+            CheckStatus::Inconclusive,
+            wv,
+            bv,
+            "The browser makes no recognisable OS claim, so there is nothing to compare the option layout with.",
+        );
+    };
+    if fam == StackFamily::Unknown {
+        return check(
+            ID,
+            NAME,
+            CheckStatus::Inconclusive,
+            wv,
+            bv,
+            "Option layout doesn't match a known Linux, Windows or Apple default (tuned stack, BSD, or a middlebox rewrote it).",
+        );
+    }
+    if fam != expected {
+        return check(
+            ID,
+            NAME,
+            CheckStatus::Contradiction,
+            wv,
+            bv,
+            format!(
+                "UA claims {}, which sends a {} SYN, but this SYN has the {} layout → OS spoofing, or traffic was re-originated by a proxy.",
+                os.name(),
+                expected.describe(),
+                fam.describe()
+            ),
+        );
+    }
+    check(
+        ID,
+        NAME,
+        CheckStatus::Pass,
+        wv,
+        bv,
+        format!("{} produces exactly this option layout.", os.name()),
+    )
+}
+
+/// Phones and tablets have touchscreens. A mobile claim with zero touch points is a desktop
+/// browser with a UA switcher (DevTools device emulation does set touch points, so this
+/// mostly catches extension-based switchers).
+pub fn check_mobile_touch(r: &BrowserReport, os: ClaimedOs, src: OsSource) -> Check {
+    const ID: &str = "mobile_touch";
+    const NAME: &str = "Mobile claim vs touch support";
+    let ua_ch_mobile = r.ua_data.as_ref().and_then(|u| u.mobile) == Some(true);
+    let mobile_claim = os.is_mobile() || ua_ch_mobile;
+    let tp = r.max_touch_points;
+    let bv = format!(
+        "{}, maxTouchPoints {}",
+        if ua_ch_mobile && !os.is_mobile() {
+            "mobile (from UA-CH)".to_string()
+        } else {
+            os_str(os, src)
+        },
+        tp.map_or_else(|| "not reported".to_string(), |n| n.to_string())
+    );
+    if !mobile_claim {
+        return check(
+            ID,
+            NAME,
+            CheckStatus::Pass,
+            "—",
+            bv,
+            "Not a mobile claim; touch support is optional on desktops.",
+        );
+    }
+    match tp {
+        None => check(
+            ID,
+            NAME,
+            CheckStatus::Inconclusive,
+            "—",
+            bv,
+            "The probe did not report navigator.maxTouchPoints.",
+        ),
+        Some(0) => check(
+            ID,
+            NAME,
+            CheckStatus::Contradiction,
+            "—",
+            bv,
+            "Browser claims to be a phone/tablet but reports no touch support → a desktop browser with a spoofed mobile UA.",
+        ),
+        Some(_) => check(
+            ID,
+            NAME,
+            CheckStatus::Pass,
+            "—",
+            bv,
+            "Mobile claim with touch support, consistent.",
+        ),
+    }
 }
 
 /// All renderer strings the browser reported, joined for display / matching.
@@ -397,6 +589,53 @@ pub fn check_gpu_os(r: &BrowserReport, os: ClaimedOs, src: OsSource) -> Check {
                 );
             }
         }
+        if let Some(m) = LINUX_GPU_MARKERS.iter().find(|m| s.contains(**m)) {
+            if matches!(
+                os,
+                ClaimedOs::Windows | ClaimedOs::MacOs | ClaimedOs::Ios | ClaimedOs::Android
+            ) {
+                return check(
+                    ID,
+                    NAME,
+                    CheckStatus::Contradiction,
+                    s.clone(),
+                    bv,
+                    format!(
+                        "Renderer uses the '{m}' driver, which only desktop Linux / ChromeOS browsers report, but the browser claims {}.",
+                        os.name()
+                    ),
+                );
+            }
+        }
+        if matches!(os, ClaimedOs::MacOs | ClaimedOs::Ios) {
+            if let Some(m) = NON_APPLE_GPU_MARKERS.iter().find(|m| s.contains(**m)) {
+                return check(
+                    ID,
+                    NAME,
+                    CheckStatus::Contradiction,
+                    s.clone(),
+                    bv,
+                    format!(
+                        "Renderer mentions '{m}', which Apple platforms never report (no native Vulkan / Linux NVIDIA driver), but the browser claims {}.",
+                        os.name()
+                    ),
+                );
+            }
+        }
+        if os == ClaimedOs::Android {
+            if let Some(m) = DESKTOP_GPU_MARKERS.iter().find(|m| s.contains(**m)) {
+                return check(
+                    ID,
+                    NAME,
+                    CheckStatus::Contradiction,
+                    s.clone(),
+                    bv,
+                    format!(
+                        "Renderer is a desktop GPU ('{m}'), but the browser claims Android (phones ship Adreno/Mali/PowerVR/Xclipse)."
+                    ),
+                );
+            }
+        }
     }
     check(
         ID,
@@ -413,11 +652,13 @@ pub fn evaluate(wire: Option<&TcpFingerprint>, r: &BrowserReport, http: &HttpMet
     let (os, src) = claimed_os(r);
     let checks = vec![
         check_os_ttl(wire, os, src),
+        check_os_tcp_options(wire, os, src),
         check_mss(wire),
         check_gpu_software(r, os),
         check_ua_header(r, http),
         check_webdriver(r),
         check_gpu_os(r, os, src),
+        check_mobile_touch(r, os, src),
     ];
     let verdict = verdict_for(wire.is_some(), &checks);
     Evaluation { verdict, checks }

@@ -13,6 +13,8 @@ const CHROME_ANDROID: &str = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537
 const FF_LINUX: &str =
     "Mozilla/5.0 (X11; Ubuntu; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0";
 const CURL: &str = "curl/8.5.0";
+const IPHONE: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1";
+const CROS: &str = "Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 const GPU_NVIDIA_D3D: &str =
     "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 (0x00002503) Direct3D11 vs_5_0 ps_5_0, D3D11)";
@@ -22,8 +24,30 @@ const GPU_INTEL_MESA: &str = "Mesa Intel(R) UHD Graphics 620 (KBL GT2)";
 const GPU_SWIFTSHADER: &str =
     "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)";
 const GPU_LLVMPIPE: &str = "llvmpipe (LLVM 17.0.6, 256 bits)";
+const GPU_ANGLE_MESA: &str =
+    "ANGLE (Intel, Mesa Intel(R) Graphics (ADL GT2), OpenGL 4.6 (Core Profile) Mesa 23.2.1)";
+const GPU_NVIDIA_LINUX: &str =
+    "ANGLE (NVIDIA Corporation, NVIDIA GeForce RTX 3060/PCIe/SSE2, OpenGL 4.5.0 NVIDIA 535.129.03)";
+const GPU_INTEL_MAC: &str =
+    "ANGLE (Intel Inc., Intel(R) Iris(TM) Plus Graphics OpenGL Engine, OpenGL 4.1)";
+const GPU_ADRENO_VULKAN: &str =
+    "ANGLE (Qualcomm, Vulkan 1.1.128 (Adreno (TM) 640 (0x06040001)), Qualcomm)";
 
+const LINUX_OPTS: &str = "M,S,T,N,W";
+const WINDOWS_OPTS: &str = "M,N,W,N,N,S";
+const APPLE_OPTS: &str = "M,N,W,N,N,T,S,E";
+
+/// A SYN with the default option layout for its TTL family (128 → Windows, else Linux).
 fn wire(ttl: u8, mss: Option<u16>) -> TcpFingerprint {
+    let opts = if infer_initial_ttl(ttl) == 128 {
+        WINDOWS_OPTS
+    } else {
+        LINUX_OPTS
+    };
+    wire_opts(ttl, mss, opts)
+}
+
+fn wire_opts(ttl: u8, mss: Option<u16>, opts: &str) -> TcpFingerprint {
     let initial = infer_initial_ttl(ttl);
     TcpFingerprint {
         src: Ipv4Addr::new(203, 0, 113, 7),
@@ -36,8 +60,8 @@ fn wire(ttl: u8, mss: Option<u16>) -> TcpFingerprint {
         mss,
         wscale: Some(7),
         sack_perm: true,
-        timestamps: true,
-        options_order: "M,S,T,N,W".into(),
+        timestamps: opts.contains('T'),
+        options_order: opts.into(),
         ip_id: 0,
         df: true,
         captured_at_unix_ms: 0,
@@ -97,6 +121,11 @@ use CheckStatus::{Contradiction as C, Inconclusive as I, Pass as P};
 fn cases() -> Vec<Case> {
     let w64 = || Some(wire(52, Some(1460)));
     let w128 = || Some(wire(117, Some(1460)));
+    let wapple = || Some(wire_opts(56, Some(1460), APPLE_OPTS));
+    let touch = |r: BrowserReport, n: u32| BrowserReport {
+        max_touch_points: Some(n),
+        ..r
+    };
     vec![
         // ---- os_ttl ----
         c(
@@ -277,6 +306,247 @@ fn cases() -> Vec<Case> {
             "gpu_os",
             C,
         ),
+        // ---- os_tcp_options ----
+        c(
+            "linux layout, linux claim",
+            w64(),
+            report(FF_LINUX, None),
+            "os_tcp_options",
+            P,
+        ),
+        c(
+            "linux layout, android claim",
+            w64(),
+            report(CHROME_ANDROID, None),
+            "os_tcp_options",
+            P,
+        ),
+        c(
+            "windows layout, windows claim",
+            w128(),
+            report(CHROME_WIN, None),
+            "os_tcp_options",
+            P,
+        ),
+        c(
+            "apple layout, mac claim",
+            wapple(),
+            report(SAFARI_MAC, None),
+            "os_tcp_options",
+            P,
+        ),
+        c(
+            "apple layout, iphone claim",
+            wapple(),
+            report(IPHONE, None),
+            "os_tcp_options",
+            P,
+        ),
+        c(
+            "linux box claims mac",
+            w64(),
+            report(SAFARI_MAC, None),
+            "os_tcp_options",
+            C,
+        ),
+        c(
+            "linux box claims iphone",
+            w64(),
+            report(IPHONE, None),
+            "os_tcp_options",
+            C,
+        ),
+        c(
+            "mac box claims linux",
+            wapple(),
+            report(FF_LINUX, None),
+            "os_tcp_options",
+            C,
+        ),
+        c(
+            "mac box claims android",
+            wapple(),
+            report(CHROME_ANDROID, None),
+            "os_tcp_options",
+            C,
+        ),
+        c(
+            "linux box claims windows",
+            w64(),
+            report(CHROME_WIN, None),
+            "os_tcp_options",
+            C,
+        ),
+        c(
+            "unknown layout",
+            Some(wire_opts(52, Some(1460), "M,W,N")),
+            report(FF_LINUX, None),
+            "os_tcp_options",
+            I,
+        ),
+        c(
+            "no wire layout",
+            None,
+            report(FF_LINUX, None),
+            "os_tcp_options",
+            I,
+        ),
+        c(
+            "curl layout",
+            w64(),
+            report(CURL, None),
+            "os_tcp_options",
+            I,
+        ),
+        // ---- gpu_os (reverse direction) ----
+        c(
+            "mesa on linux",
+            w64(),
+            report(FF_LINUX, Some(GPU_INTEL_MESA)),
+            "gpu_os",
+            P,
+        ),
+        c(
+            "mesa on chromeos",
+            w64(),
+            report(CROS, Some(GPU_ANGLE_MESA)),
+            "gpu_os",
+            P,
+        ),
+        c(
+            "intel opengl on intel mac",
+            wapple(),
+            report(SAFARI_MAC, Some(GPU_INTEL_MAC)),
+            "gpu_os",
+            P,
+        ),
+        c(
+            "adreno vulkan on android",
+            w64(),
+            report(CHROME_ANDROID, Some(GPU_ADRENO_VULKAN)),
+            "gpu_os",
+            P,
+        ),
+        c(
+            "mesa on claimed mac",
+            w64(),
+            report(SAFARI_MAC, Some(GPU_ANGLE_MESA)),
+            "gpu_os",
+            C,
+        ),
+        c(
+            "mesa on claimed iphone",
+            w64(),
+            report(IPHONE, Some(GPU_INTEL_MESA)),
+            "gpu_os",
+            C,
+        ),
+        c(
+            "mesa on claimed windows",
+            w64(),
+            report(CHROME_WIN, Some(GPU_ANGLE_MESA)),
+            "gpu_os",
+            C,
+        ),
+        c(
+            "mesa on claimed android",
+            w64(),
+            report(CHROME_ANDROID, Some(GPU_ANGLE_MESA)),
+            "gpu_os",
+            C,
+        ),
+        c(
+            "nvidia linux glx on claimed mac",
+            w64(),
+            report(SAFARI_MAC, Some(GPU_NVIDIA_LINUX)),
+            "gpu_os",
+            C,
+        ),
+        c(
+            "vulkan on claimed mac",
+            w64(),
+            report(SAFARI_MAC, Some(GPU_ADRENO_VULKAN)),
+            "gpu_os",
+            C,
+        ),
+        c(
+            "geforce on claimed android",
+            w64(),
+            report(CHROME_ANDROID, Some(GPU_NVIDIA_LINUX)),
+            "gpu_os",
+            C,
+        ),
+        c(
+            "d3d geforce on claimed android",
+            w64(),
+            report(CHROME_ANDROID, Some(GPU_NVIDIA_D3D)),
+            "gpu_os",
+            C,
+        ),
+        // ---- mobile_touch ----
+        c(
+            "android with touch",
+            w64(),
+            touch(report(CHROME_ANDROID, Some(GPU_ADRENO)), 5),
+            "mobile_touch",
+            P,
+        ),
+        c(
+            "iphone with touch",
+            wapple(),
+            touch(report(IPHONE, Some(GPU_APPLE)), 5),
+            "mobile_touch",
+            P,
+        ),
+        c(
+            "desktop without touch",
+            w64(),
+            touch(report(FF_LINUX, None), 0),
+            "mobile_touch",
+            P,
+        ),
+        c(
+            "desktop touchscreen",
+            w128(),
+            touch(report(CHROME_WIN, None), 10),
+            "mobile_touch",
+            P,
+        ),
+        c(
+            "android without touch",
+            w64(),
+            touch(report(CHROME_ANDROID, Some(GPU_ADRENO)), 0),
+            "mobile_touch",
+            C,
+        ),
+        c(
+            "iphone without touch",
+            w64(),
+            touch(report(IPHONE, Some(GPU_APPLE)), 0),
+            "mobile_touch",
+            C,
+        ),
+        c(
+            "ua-ch mobile without touch",
+            w64(),
+            BrowserReport {
+                ua_data: Some(UaData {
+                    platform: Some("Linux".into()),
+                    mobile: Some(true),
+                    brands: vec![],
+                }),
+                ..touch(report(FF_LINUX, None), 0)
+            },
+            "mobile_touch",
+            C,
+        ),
+        c(
+            "android touch not reported",
+            w64(),
+            report(CHROME_ANDROID, Some(GPU_ADRENO)),
+            "mobile_touch",
+            I,
+        ),
     ]
 }
 
@@ -335,6 +605,93 @@ fn verdicts() {
         evaluate(None, &headless, &h).verdict,
         Verdict::Contradiction
     );
+}
+
+/// Honest users on each OS must get a clean PASS across all checks (no false positives).
+#[test]
+fn honest_users_pass_everything() {
+    let honest = [
+        (
+            "windows",
+            wire(117, Some(1460)),
+            report(CHROME_WIN, Some(GPU_NVIDIA_D3D)),
+            0,
+        ),
+        (
+            "mac",
+            wire_opts(56, Some(1460), APPLE_OPTS),
+            report(SAFARI_MAC, Some(GPU_APPLE)),
+            0,
+        ),
+        (
+            "intel mac",
+            wire_opts(56, Some(1460), APPLE_OPTS),
+            report(SAFARI_MAC, Some(GPU_INTEL_MAC)),
+            0,
+        ),
+        (
+            "iphone",
+            wire_opts(50, Some(1440), APPLE_OPTS),
+            report(IPHONE, Some(GPU_APPLE)),
+            5,
+        ),
+        (
+            "android",
+            wire(50, Some(1420)),
+            report(CHROME_ANDROID, Some(GPU_ADRENO_VULKAN)),
+            5,
+        ),
+        (
+            "linux mesa",
+            wire(52, Some(1460)),
+            report(FF_LINUX, Some(GPU_ANGLE_MESA)),
+            0,
+        ),
+        (
+            "linux nvidia",
+            wire(52, Some(1460)),
+            report(FF_LINUX, Some(GPU_NVIDIA_LINUX)),
+            0,
+        ),
+        (
+            "chromeos",
+            wire(52, Some(1460)),
+            report(CROS, Some(GPU_ANGLE_MESA)),
+            1,
+        ),
+    ];
+    for (name, w, mut r, tp) in honest {
+        r.max_touch_points = Some(tp);
+        let ua = r.user_agent.clone().unwrap_or_default();
+        let ev = evaluate(Some(&w), &r, &http(&ua));
+        let bad: Vec<_> = ev
+            .checks
+            .iter()
+            .filter(|k| k.status != P)
+            .map(|k| format!("{} {:?}: {}", k.id, k.status, k.detail))
+            .collect();
+        assert!(bad.is_empty(), "{name}: {bad:#?}");
+        assert_eq!(ev.verdict, Verdict::Pass, "{name}");
+    }
+}
+
+/// The exact scenario reported: a Linux machine spoofing macOS / iPhone / Android now
+/// gets caught even though the TTL (64) matches.
+#[test]
+fn linux_spoofing_unix_family_is_caught() {
+    let w = wire(64, Some(65495)); // loopback SYN from a Linux box
+    for (ua, tp) in [(SAFARI_MAC, 0), (IPHONE, 5), (CHROME_ANDROID, 5)] {
+        let mut r = report(ua, Some(GPU_ANGLE_MESA));
+        r.max_touch_points = Some(tp);
+        let ev = evaluate(Some(&w), &r, &http(ua));
+        assert_eq!(ev.verdict, Verdict::Contradiction, "{ua}");
+        let ttl = ev
+            .checks
+            .iter()
+            .find(|k| k.id == "os_ttl")
+            .map(|k| k.status);
+        assert_eq!(ttl, Some(P), "TTL alone can't tell these apart");
+    }
 }
 
 #[test]

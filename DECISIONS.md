@@ -17,3 +17,25 @@ Calls made where `Project_guide.md` was ambiguous or silent. Newest last.
 13. **The frontend renders with `textContent` only.** Every displayed value (UA, renderer, headers) is attacker-controlled, so no `innerHTML` anywhere.
 14. **The duplicate guide was removed.** `Project_Guide.md` and `Project_guide.md` differed only by a trailing blank line. `Project_guide.md` was kept.
 15. **Added a `Makefile`** (the guide says "`just dev` / Makefile"): `make dev` builds, then setcaps, then runs on `lo:8080`. Also `make web`, `test`, `lint`, `release`.
+
+## v0.2: closing the "TTL 64" gap
+
+`os_ttl` only separates Windows (128) from everything else (64). A Linux box spoofing
+macOS, iPhone or Android therefore passed every check. Three checks were added (outside the
+original guide, hence recorded here):
+
+16. **`os_tcp_options`** compares the claimed OS with the SYN's option layout. It matches
+    exact, well-known layouts only (Linux, Windows, Apple XNU). An unrecognised layout is
+    `inconclusive`, never a guess. Window size isn't used: it varies too much with tuning
+    and path (65495 on loopback, 64240/65535 elsewhere).
+17. **`gpu_os` extended in the reverse direction** with marker lists that only *exclude*
+    an OS; they never require one. Mesa means Linux/ChromeOS, so it's flagged on
+    Windows/Apple/Android claims. `Vulkan` or `/PCIe/SSE2` is flagged on Apple claims.
+    Desktop GPU brands are flagged on Android claims. Intel/AMD/NVIDIA "OpenGL Engine"
+    strings are left alone on macOS because Intel Macs really report them. Matching stays
+    case-sensitive, like the existing D3D/Apple markers.
+18. **`mobile_touch`**: a mobile claim with `maxTouchPoints == 0` is a contradiction. Desktop
+    claims `pass` (touch is optional on desktops). A missing value is `inconclusive`.
+19. **The `wire()` test helper now emits the option layout matching its TTL family.** An
+    honest-user test asserts zero non-pass checks for 8 realistic OS/GPU combinations, to
+    guard against false positives from these heuristics.

@@ -83,3 +83,24 @@ fn fixtures_truncated_never_panic() {
         }
     }
 }
+
+#[test]
+fn fixtures_classify_to_their_stack_family() {
+    use probe::engine::{stack_family, StackFamily};
+    for (name, fam) in [
+        ("linux_syn.hex", StackFamily::Linux),
+        ("loopback_syn.hex", StackFamily::Linux),
+        ("wireguard_syn.hex", StackFamily::Linux),
+        ("ip_options_syn.hex", StackFamily::Linux),
+        ("windows_syn.hex", StackFamily::Windows),
+        ("macos_syn.hex", StackFamily::Apple),
+    ] {
+        let f = parse_syn(&load(name), PORTS).expect("parse");
+        assert_eq!(
+            stack_family(&f.options_order),
+            fam,
+            "{name}: {}",
+            f.options_order
+        );
+    }
+}

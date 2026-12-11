@@ -16,7 +16,7 @@ names the exact mismatch.
 |---|---|
 | Wire layer (AF_PACKET sniffer, IPv4/TCP parser, store) | ✅ built, unit + fuzz tested, verified live on loopback |
 | Browser layer (TypeScript probe, embedded page) | ✅ built, type-checked, served from the binary |
-| Contradiction engine (6 checks) | ✅ built, 27 table cases + route tests |
+| Contradiction engine (9 checks) | ✅ built, 60 table cases + honest-user / spoofing / route tests |
 | HTTPS (in-binary ACME), systemd unit, deploy script | ✅ written, ⏳ not yet deployed to a VPS |
 | Real-device matrix (rows 5–9) | ⏳ pending deployment |
 
@@ -64,13 +64,13 @@ are in [`DECISIONS.md`](DECISIONS.md), and real bugs in [`BUGLOG.md`](BUGLOG.md)
 
 ## Results
 
-### Automated (`cargo test`): 42 passed, 0 failed
+### Automated (`cargo test`): 45 passed, 0 failed
 
 | Suite | Tests | Covers |
 |---|---|---|
 | `src/` unit tests | 24 | parser (IP options, padding/truncation, malformed options, wrong ports/protocols/fragments), 3 proptest fuzzers, UA classification, store eviction + retry race, SQLite insert, IPv4-mapped normalisation, route-table parsing |
-| `tests/parse_fixtures.rs` | 7 | Linux, Windows, macOS, loopback, WireGuard and **IHL=6 (IP options)** SYN fixtures; every truncated prefix returns `None` |
-| `tests/engine_cases.rs` | 11 | 27 table cases (pass + contradiction per check, both TTL directions, TTL 255, MSS absent/1380/1420/1452/65495, SwiftShader/llvmpipe, no-GPU desktop, D3D-on-Mac, Apple-on-Windows), verdict logic, UA-CH precedence, and in-process HTTP tests: Windows-UA-over-Linux-SYN, IPv6 → INCONCLUSIVE, **1 MB → 413**, truncation, static assets |
+| `tests/parse_fixtures.rs` | 8 | Linux, Windows, macOS, loopback, WireGuard and **IHL=6 (IP options)** SYN fixtures; every truncated prefix returns `None`; each fixture's option layout classifies to the right stack family |
+| `tests/engine_cases.rs` | 13 | 60 table cases (pass + contradiction per check, both TTL directions, TTL 255, MSS absent/1380/1420/1452/65495, SwiftShader/llvmpipe, no-GPU desktop, D3D-on-Mac, Apple-on-Windows, Linux/Apple/Windows option layouts in every spoofing direction, Mesa/Vulkan/NVIDIA-GLX/desktop-GPU vs claimed OS, mobile claims with and without touch), **no false positives for honest Windows / Apple-silicon Mac / Intel Mac / iPhone / Android / Linux (Mesa + NVIDIA) / ChromeOS users**, Linux spoofing macOS/iPhone/Android caught despite a matching TTL, verdict logic, UA-CH precedence, and in-process HTTP tests: Windows-UA-over-Linux-SYN, IPv6 → INCONCLUSIVE, **1 MB → 413**, truncation, static assets |
 
 `cargo fmt --check`, `cargo clippy --all-targets -D warnings` and `tsc --noEmit` are all clean.
 
@@ -88,6 +88,9 @@ The binary ran with `cap_net_raw` on `lo:8080` and was driven with `curl`:
 | — | SQLite | both sessions persisted with the correct verdict, IP and port |
 | — | SIGTERM | graceful shutdown, exit 0 |
 | — | no capability | exits 1 with the `needs CAP_NET_RAW: …setcap…` hint |
+
+This run predates the three checks added in v0.2 (`os_tcp_options`, extended `gpu_os`,
+`mobile_touch`). Those are pure engine logic and are covered by the automated tests above.
 
 The debug log showed each SYN **exactly once**, which confirms that loopback's duplicate
 outgoing copy is filtered.
@@ -155,7 +158,9 @@ matched. Otherwise `PASS`.
 | `gpu_software` | WebGL/WebGPU renderer strings | Case-insensitive match on `swiftshader`, `llvmpipe`, `softpipe`, `lavapipe`, `virtualbox`, `vmware`, `svga3d`, `parallels`, `microsoft basic render`, `basic render driver`, `mesa offscreen` → contradiction. No GPU context at all + desktop UA → contradiction. | Real users with hardware acceleration disabled, or in a VDI/VM, are flagged. Firefox's `resistFingerprinting` sanitises renderers (generic strings pass). |
 | `ua_header_vs_js` | HTTP `User-Agent` vs `navigator.userAgent` | not equal → contradiction | Extensions that patch only one layer (the point of the check). |
 | `webdriver` | `navigator.webdriver` | `true` → contradiction | Stealth plugins hide it, so this only catches lazy automation. |
-| `gpu_os` | renderer API vs claimed OS | `Direct3D` on non-Windows, `Apple M`/`Metal` on non-Apple → contradiction | — |
+| `gpu_os` | renderer API vs claimed OS | `Direct3D` on non-Windows. `Apple M`/`Metal` on non-Apple. **`Mesa`** (Linux/ChromeOS GL driver) on a claimed Windows/macOS/iOS/Android. **`Vulkan` or `/PCIe/SSE2`** (NVIDIA Linux GLX) on a claimed macOS/iOS. **Desktop GPU** (`GeForce`, `Quadro`, `Radeon`, `Intel(R)`, `Iris`, `UHD Graphics`) on a claimed Android. Any of these → contradiction. | Intel/AMD/NVIDIA *OpenGL Engine* strings on Intel Macs are legitimate and not flagged. Firefox sanitises renderers, which lowers detection but doesn't cause false positives. A rare x86 Android tablet with Intel graphics would be flagged. |
+| `os_tcp_options` | claimed OS vs SYN option layout | Exact p0f-style layouts. **Linux kernel** (Linux/Android/ChromeOS): `M,S,T,N,W`, `M,N,N,S,N,W`, `M,N,N,T,N,W`. **Windows**: `M,N,W,N,N,S`, `M,N,W,S,T`. **Apple XNU** (macOS/iOS): `M,N,W,N,N,T,S[,E…]`. Claimed family ≠ observed family → contradiction. Unrecognised layout → inconclusive. | It splits the "TTL 64" group that `os_ttl` can't, so it catches Linux claiming macOS/iPhone and Mac claiming Linux/Android. It can't separate Linux from Android (same kernel). A TCP-terminating proxy, or a middlebox that rewrites options, triggers it, just like `os_ttl`. Tuned stacks (`sysctl` timestamps/SACK off in unusual combos) fall to inconclusive. |
+| `mobile_touch` | mobile claim vs `navigator.maxTouchPoints` | Claims Android/iOS (or UA-CH `mobile: true`) with `maxTouchPoints == 0` → contradiction. Desktop claims always pass. | DevTools device emulation sets touch points, so this mainly catches extension UA switchers. Not reported → inconclusive. |
 
 ## Run locally
 
